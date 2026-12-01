@@ -1302,11 +1302,11 @@ fn llm_decide(
     price_hint: u64,
     law: &str,
     president_is_me: bool,
+    menu: &str,
 ) -> Option<serde_json::Value> {
-    const TPL: &str = "Доступные действия JSON: \"action\":\"sell\",\"units\":N / \"action\":\"buy\",\"units\":N / \"action\":\"produce\" / \"action\":\"bribe\",\"amount\":N / \"action\":\"donkey\" / \"action\":\"vote\",\"choice\":\"yes|no|abstain\",\"veto\":true|false (объект в фигурных скобках, veto только если ты президент)";
     let user = format!(
-        "Фаза: {}. Раунд {}/6. Твоё состояние: {} alashi, {} товаров, влияние {}. На базаре продано {} единиц, следующая цена ~{} alashi. Закон на голосовании: {}. Ты президент: {}. {}",
-        phase, round, cash / 1_000_000, goods, influence, sold, price_hint, law, president_is_me, TPL
+        "Фаза: {}. Раунд {}/6. Твоё состояние: {} alashi, {} товаров, влияние {}. На базаре продано {} единиц, следующая цена ~{} alashi. Закон на голосовании: {}. Ты президент: {}. Доступные сейчас ходы (только они легальны, числа в минорных единицах, 1000000 = 1 alashi): {}. Ответь одним JSON-объектом из этого списка.",
+        phase, round, cash / 1_000_000, goods, influence, sold, price_hint, law, president_is_me, menu
     );
     let raw = llm::llm_ask(cfg, llm::SYSTEM, &user)?;
     println!("    [llm raw] {}", raw.replace('\n', " "));
@@ -3547,6 +3547,14 @@ fn main() {
                                 + g.active_boom as i64)
                                 .max(1) as u64,
                         );
+                        // Меню легальных ходов из правил: LLM видит только
+                        // то, что пройдёт ядро (units/amount уже в границах).
+                        let menu = f
+                            .as_ref()
+                            .map(|own| {
+                                alashi_rules::legal_menu_text(&alashi_rules::legal_actions(&g, own))
+                            })
+                            .unwrap_or_else(|| "нет доступных ходов".to_string());
                         let dec = llm_decide(
                             llm.as_ref().unwrap(),
                             "Базар",
@@ -3558,6 +3566,7 @@ fn main() {
                             price_hint / 1_000_000,
                             "-",
                             false,
+                            &menu,
                         );
                         let act = dec
                             .as_ref()
@@ -3724,6 +3733,12 @@ fn main() {
                             .as_ref()
                             .map(|f| (f.cash, f.goods, f.influence))
                             .unwrap_or((0, 0, 0));
+                        let menu = f
+                            .as_ref()
+                            .map(|own| {
+                                alashi_rules::legal_menu_text(&alashi_rules::legal_actions(&g, own))
+                            })
+                            .unwrap_or_else(|| "нет доступных ходов".to_string());
                         let dec = llm_decide(
                             llm.as_ref().unwrap(),
                             "Действие",
@@ -3735,6 +3750,7 @@ fn main() {
                             0,
                             "-",
                             g.president == b.kp.pubkey(),
+                            &menu,
                         );
                         let act = dec
                             .as_ref()
@@ -3899,6 +3915,15 @@ fn main() {
                             7 => "Бум (+2 к цене)",
                             _ => "неизвестен",
                         };
+                        let mut menu = f
+                            .as_ref()
+                            .map(|own| {
+                                alashi_rules::legal_menu_text(&alashi_rules::legal_actions(&g, own))
+                            })
+                            .unwrap_or_else(|| "нет доступных ходов".to_string());
+                        if g.president == b.kp.pubkey() {
+                            menu.push_str(". Вето выражается полем \"veto\":true в том же JSON");
+                        }
                         let dec = llm_decide(
                             llm.as_ref().unwrap(),
                             "Закон",
@@ -3910,6 +3935,7 @@ fn main() {
                             0,
                             law_name,
                             g.president == b.kp.pubkey(),
+                            &menu,
                         );
                         let choice_s = dec
                             .as_ref()

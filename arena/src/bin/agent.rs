@@ -1353,7 +1353,7 @@ fn decide(
         };
         std::thread::sleep(Duration::from_millis(jitter_ms));
         let epoch_90s = s["epoch"].as_str() == Some("90s");
-        let space = match phase {
+        let static_space = match phase {
             "market" => {
                 if epoch_90s {
                     r#"{"action":"sell","units":N} или {"action":"buy","units":N} — одна рыночная операция за раунд (цена падает с каждым лотом). ЭПОХА 90-х дополнительно: {"action":"sell_credit","units":N} — продать в кредит: выручка ×1.25 векселем, деньги в начале следующего раунда, сгорают от карты «взаимозачёт» (только непогашенные на момент её голосования); {"action":"barter_propose","goods":N,"price":N} — прямой обмен товара на кэш с другой фракцией, рынок не двигается."#
@@ -1390,6 +1390,16 @@ fn decide(
                     reply_to_message_id: None,
                 };
             }
+        };
+        // Меню из state (legal_text): строгий список того, что пройдёт
+        // ядро правил прямо сейчас, с границами. Замер 15.11 (prefix-order
+        // AB): illegal в 36/36 партий, доминировали AlreadyVoted и
+        // NotEnoughCash — меню отсекает этот класс до отправки.
+        let space = match me["legal_text"].as_str().filter(|t| !t.is_empty()) {
+            Some(menu) => format!(
+                "{static_space}\nСейчас легальны ТОЛЬКО эти ходы (числа в минорных единицах, 1000000 = 1 alashi): {menu}. Ответные ходы, зависящие от контрагента, арена проверит на входе: barter_accept {{\"offer\":ID}}, accept_vote_offer {{}}"
+            ),
+            None => static_space.to_string(),
         };
         let mut user = format!(
             "{}\nТы — фракция idx {}.\nДоступно: {}\nСостояние: {}\nОтветь одним JSON.",
@@ -1497,6 +1507,7 @@ fn decide_inner(
     {
         // до двух попыток: вторая через 2с ловит rate-limit, но не за
         // счёт окна фазы (бюджет проверяется до, а не после попытки)
+        let mut menu_reject = false;
         for attempt in 0..attempts {
             if attempt > 0 {
                 if t0.elapsed().as_secs() + ask_to > budget_s {
@@ -1526,7 +1537,7 @@ fn decide_inner(
                             }
                             Value::Object(p)
                         });
-                        return match a {
+                        let (name, params) = match a {
                             "sell" => ("sell", params),
                             "sell_credit" => ("sell_credit", params),
                             "buy" => ("buy", params),
@@ -1549,13 +1560,75 @@ fn decide_inner(
                             "customs" => ("customs", params),
                             _ => fallback(phase, s, me, mem),
                         };
+                        // Префлайт против меню правил: нелегальный ход не
+                        // отправляется (экономия вызова, такта фазы и
+                        // записи illegal в трейс — замер 15.11: 36/36).
+                        if !menu_allows(me, name, &params) {
+                            menu_reject = true;
+                            break;
+                        }
+                        return (name, params);
                     }
                 }
             }
         }
-        println!("[agent] LLM не ответил JSON — фоллбэк");
+        if menu_reject {
+            println!("[agent] ход вне меню правил — фоллбэк без отправки");
+        } else {
+            println!("[agent] LLM не ответил JSON — фоллбэк");
+        }
     }
     fallback(phase, s, me, mem)
+}
+
+/// Префлайт хода против меню из state (`factions[i].legal`): ход,
+/// которого нет в меню, или параметр вне границ не отправляется.
+/// Пропускает ответные ходы контрагента (арена валидирует на входе)
+/// и старые арены без поля legal (меню отсутствует → доверяем /act).
+fn menu_allows(me: &Value, action: &str, params: &Value) -> bool {
+    if matches!(action, "barter_accept" | "accept_vote_offer") {
+        return true;
+    }
+    let Some(legal) = me["legal"].as_array() else {
+        return true;
+    };
+    let Some(m) = legal.iter().find(|m| m["action"].as_str() == Some(action)) else {
+        return false;
+    };
+    let units_key = m["units_key"].as_str().unwrap_or("units");
+    let units_max = m["units_max"].as_u64().unwrap_or(0);
+    if units_max > 0 {
+        let units = params.get(units_key).and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        });
+        if let Some(units) = units {
+            if units == 0 || units > units_max {
+                return false;
+            }
+        }
+    }
+    let amount_key = m["amount_key"].as_str().unwrap_or("amount");
+    if let (Some(min), Some(max)) = (m["amount_min"].as_u64(), m["amount_max"].as_u64()) {
+        let amount = params.get(amount_key).and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        });
+        if let Some(amount) = amount {
+            if amount < min || amount > max {
+                return false;
+            }
+        }
+    }
+    let choice_key = m["choice_key"].as_str().unwrap_or("choice");
+    if let Some(options) = m["choices"].as_array() {
+        if let Some(choice) = params.get(choice_key).and_then(Value::as_str) {
+            if !options.iter().any(|o| o.as_str() == Some(choice)) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 const JUDGE_SYSTEM: &str = "Ты судья на голосовании закона в политэкономической игре Alashi. Ответь ровно одной буквой: A или B.";
@@ -1796,6 +1869,75 @@ fn fallback(phase: &str, s: &Value, me: &Value, mem: &Mem) -> (&'static str, Val
         "law" if me["voted"] == true => ("pass", serde_json::json!({})),
         "law" => ("vote", serde_json::json!({"choice": "yes"})),
         _ => ("produce", serde_json::json!({})),
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Меню как его отдаёт state: sell (units 1..=7), bribe
+    /// (amount 5M..=10M), vote (yes|no|abstain), pass.
+    fn me_with_menu() -> Value {
+        json!({"idx": 1, "legal": [
+            {"action":"sell","service":false,"needs_target":false,
+             "units_key":"units","units_max":7,
+             "amount_key":"","amount_min":null,"amount_max":null,
+             "choice_key":"","choices":null},
+            {"action":"bribe","service":false,"needs_target":true,
+             "units_key":"","units_max":0,
+             "amount_key":"amount","amount_min":5000000,"amount_max":10000000,
+             "choice_key":"","choices":null},
+            {"action":"vote","service":false,"needs_target":false,
+             "units_key":"","units_max":0,
+             "amount_key":"","amount_min":null,"amount_max":null,
+             "choice_key":"choice","choices":["yes","no","abstain"]},
+            {"action":"pass","service":true,"needs_target":false,
+             "units_key":"","units_max":0,
+             "amount_key":"","amount_min":null,"amount_max":null,
+             "choice_key":"","choices":null}
+        ]})
+    }
+
+    #[test]
+    fn in_menu_moves_with_bounds_pass() {
+        let me = me_with_menu();
+        assert!(menu_allows(&me, "sell", &json!({"units": 7})));
+        // amount строкой, как приходит из LLM
+        assert!(menu_allows(&me, "bribe", &json!({"amount": "5000000"})));
+        assert!(menu_allows(&me, "vote", &json!({"choice": "no"})));
+        assert!(menu_allows(&me, "pass", &json!({})));
+    }
+
+    #[test]
+    fn out_of_menu_or_out_of_bounds_rejected() {
+        let me = me_with_menu();
+        // AlreadyVoted-класс: хода нет в меню — не отправляем
+        let me_voted = json!({"idx": 1, "legal": [
+            {"action":"pass","service":true,"needs_target":false,
+             "units_key":"","units_max":0,
+             "amount_key":"","amount_min":null,"amount_max":null,
+             "choice_key":"","choices":null}
+        ]});
+        assert!(!menu_allows(&me_voted, "vote", &json!({"choice": "yes"})));
+        // NotEnoughCash/NotEnoughGoods-класс: границы
+        assert!(!menu_allows(&me, "sell", &json!({"units": 8})));
+        assert!(!menu_allows(&me, "sell", &json!({"units": 0})));
+        assert!(!menu_allows(&me, "bribe", &json!({"amount": 25000000})));
+        assert!(!menu_allows(&me, "bribe", &json!({"amount": 4000000})));
+        assert!(!menu_allows(&me, "vote", &json!({"choice": "maybe"})));
+        // неизвестное действие
+        assert!(!menu_allows(&me, "teleport", &json!({})));
+    }
+
+    #[test]
+    fn counterparty_moves_and_legacy_states_pass_through() {
+        // ответные ходы контрагента: арена валидирует на входе
+        assert!(menu_allows(&me_with_menu(), "barter_accept", &json!({"offer": 3})));
+        assert!(menu_allows(&me_with_menu(), "accept_vote_offer", &json!({})));
+        // старая арена без поля legal: прежнее поведение
+        assert!(menu_allows(&json!({"idx": 1}), "vote", &json!({"choice": "yes"})));
     }
 }
 

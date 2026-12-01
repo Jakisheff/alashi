@@ -1330,7 +1330,10 @@ fn actual_agent_process_keeps_wish_private_and_voluntarily_publishes_cued_reply(
         })),
     );
     assert_eq!(resumed["ok"], true, "{resumed}");
-    assert_eq!(resumed["next_op_id"], 3);
+    // Меню-префлайт (factions[i].legal) не отправляет нелегальный ход:
+    // sell/units=99 отклоняется локально, уходит только фоллбэк sell/3.
+    // Раньше отказ+фоллбэк были двумя op (next_op_id 3) — теперь одна.
+    assert_eq!(resumed["next_op_id"], 2);
     let second_request = model_rx.recv_timeout(Duration::from_secs(1)).unwrap();
     assert!(second_request["messages"][1]["content"]
         .as_str()

@@ -1454,6 +1454,11 @@ fn state_json(game_id: u64, entry: &GameEntry) -> serde_json::Value {
                 "ts": a.get("ts"),
             })).collect::<Vec<_>>(),
         "factions": entry.sim.factions.iter().enumerate().map(|(i, f)| {
+            // Меню легальных ходов из ядра правил (legal_actions): агенты
+            // выбирают пункт меню вместо свободного JSON; границы
+            // units/amount вычислены тем же кодом, что валидирует ход.
+            let legal = alashi_rules::legal_actions(g, f);
+            let legal_text = alashi_rules::legal_menu_text(&legal);
             serde_json::json!({
                 "idx": i,
                 "name": f.name,
@@ -1482,6 +1487,23 @@ fn state_json(game_id: u64, entry: &GameEntry) -> serde_json::Value {
                 "roof_to": if f.roof_armed {
                     serde_json::json!(entry.sim.factions.iter().position(|x| x.wallet == f.roof_to))
                 } else { serde_json::Value::Null },
+                // Меню для LLM-агентов: машинная форма + готовый текст
+                // (legal_text — канонический формат legal_menu_text).
+                // barter_accept/accept_vote_offer зависят от контрагента
+                // и в меню не входят: их валидирует /act на входе.
+                "legal": legal.iter().map(|m| serde_json::json!({
+                    "action": m.action,
+                    "service": m.service,
+                    "needs_target": m.needs_target,
+                    "units_key": m.units_key,
+                    "units_max": m.units_max,
+                    "amount_key": m.amount_key,
+                    "amount_min": m.amount.map(|(a, _)| a),
+                    "amount_max": m.amount.map(|(_, b)| b),
+                    "choice_key": m.choice_key,
+                    "choices": m.choices,
+                })).collect::<Vec<_>>(),
+                "legal_text": legal_text,
             })
         }).collect::<Vec<_>>(),
     })

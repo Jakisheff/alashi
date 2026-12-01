@@ -179,27 +179,62 @@ fn phase_name(phase: state::Phase) -> &'static str {
         state::Phase::Aborted => "aborted",
     }
 }
+
+/// CLI поддерживает только подмножество ходов; список имён = меню
+/// правил (legal_actions), отфильтрованное под это подмножество.
+/// Один источник: маска не может разойтись с ядром правил.
 fn action_types(game: &state::Game, faction: &state::Faction) -> Vec<&'static str> {
     if !faction.alive || !matches!(game.epoch, constants::EPOCH_CLASSIC | constants::EPOCH_90S) {
         return vec![];
     }
-    match game.phase {
-        state::Phase::Market if faction.acted_stamp != game.stamp() => vec!["sell", "buy"],
-        state::Phase::Action if faction.acted_stamp != game.stamp() => {
-            vec!["produce", "donkey", "bribe"]
-        }
-        state::Phase::Law if game.law_card != constants::NO_LAW => {
-            let mut actions = vec![];
-            if faction.voted_stamp != game.stamp() {
-                actions.push("vote");
+    const SUPPORTED: &[&str] = &["sell", "buy", "produce", "donkey", "bribe", "vote", "veto"];
+    alashi_rules::legal_actions(game, faction)
+        .into_iter()
+        .map(|m| m.action)
+        .filter(|a| SUPPORTED.contains(a))
+        .collect()
+}
+
+/// Префлайт параметров против меню правил: отказ ДО транзакции,
+/// финальная валидация остаётся за программой (состояние может уехать
+/// между чтением и отправкой). Меню — тот же источник, что и маска.
+fn menu_bounds_error(game: &state::Game, me: &state::Faction, value: &Value) -> Option<Value> {
+    let action = value["action"].as_str()?;
+    let m = alashi_rules::legal_actions(game, me)
+        .into_iter()
+        .find(|m| m.action == action)?;
+    let params = value.get("params").cloned().unwrap_or_else(|| json!({}));
+    if m.units_max > 0 {
+        let units = params.get(m.units_key).and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        });
+        if let Some(units) = units {
+            if units == 0 || units > m.units_max as u64 {
+                return Some(error(
+                    "invalid_action",
+                    &format!("{} must be in 1..={}", m.units_key, m.units_max),
+                ));
             }
-            if game.president == faction.wallet && !game.veto_pending {
-                actions.push("veto");
-            }
-            actions
         }
-        _ => vec![],
     }
+    if let Some((min, max)) = m.amount {
+        let amount = params.get(m.amount_key).and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        });
+        if let Some(amount) = amount {
+            if amount < min || amount > max {
+                return Some(error(
+                    "invalid_action",
+                    &format!("{} must be in {}..={}", m.amount_key, min, max),
+                ));
+            }
+        }
+    }
+    // Перечисление (choice) уже проверяет action_ix по статической
+    // таблице полей; повторять его здесь нет смысла.
+    None
 }
 fn faction_json(key: &Pubkey, faction: &state::Faction, game: &state::Game) -> Value {
     json!({"faction":key.to_string(),"wallet":faction.wallet.to_string(),"name":faction.name,
@@ -435,6 +470,9 @@ fn execute(args: &[String], input: Option<&str>, rpc: &RpcClient) -> ResultJson 
                 "action_unavailable",
                 "wrong phase, already acted/voted, or no permission; inspect state",
             ));
+        }
+        if let Some(err) = menu_bounds_error(&game, &own, &value) {
+            return Err(err);
         }
         if action == "bribe" {
             let target = pubkey(value["params"]["to"].as_str().unwrap_or(""))?;
@@ -697,6 +735,66 @@ mod tests {
             assert!(action_ix(&value, player, game, faction).is_err());
         }
         assert!(action_ix(&json!({"action":"bribe","params":{"to":Pubkey::new_unique().to_string(),"amount":"5000000"}}),player,game,faction).is_ok());
+    }
+    #[test]
+    fn menu_preflight_rejects_out_of_bounds_before_tx() {
+        let game = state::Game {
+            phase: state::Phase::Market,
+            round: 1,
+            epoch: constants::EPOCH_CLASSIC,
+            ..Default::default()
+        };
+        let me = state::Faction {
+            alive: true,
+            cash: 25_000_000,
+            goods: 7,
+            ..Default::default()
+        };
+        // sell 8 юнитов при 7 товарах: отказ до транзакции, не после
+        let err =
+            menu_bounds_error(&game, &me, &json!({"action":"sell","params":{"units":8}})).unwrap();
+        assert_eq!(err["error"]["code"], "invalid_action");
+        assert_eq!(err["error"]["message"].as_str().unwrap(), "units must be in 1..=7");
+        assert!(
+            menu_bounds_error(&game, &me, &json!({"action":"sell","params":{"units":7}})).is_none()
+        );
+        // buy: потолок по кэшу (12M + 10M = 22M <= 25M)
+        assert!(
+            menu_bounds_error(&game, &me, &json!({"action":"buy","params":{"units":2}})).is_none()
+        );
+        assert!(
+            menu_bounds_error(&game, &me, &json!({"action":"buy","params":{"units":3}})).is_some()
+        );
+        // bribe: границы по кэшу и influence-капу
+        let action_game = state::Game {
+            phase: state::Phase::Action,
+            round: 2,
+            epoch: constants::EPOCH_CLASSIC,
+            ..Default::default()
+        };
+        let briber = state::Faction {
+            alive: true,
+            cash: 20_000_000,
+            ..Default::default()
+        };
+        assert!(menu_bounds_error(
+            &action_game,
+            &briber,
+            &json!({"action":"bribe","params":{"amount":20_000_000}})
+        )
+        .is_none());
+        assert!(menu_bounds_error(
+            &action_game,
+            &briber,
+            &json!({"action":"bribe","params":{"amount":25_000_000}})
+        )
+        .is_some());
+        assert!(menu_bounds_error(
+            &action_game,
+            &briber,
+            &json!({"action":"bribe","params":{"amount":4_000_000}})
+        )
+        .is_some());
     }
     #[test]
     fn phase_hints_use_current_stamp_and_veto_survives_own_vote() {
