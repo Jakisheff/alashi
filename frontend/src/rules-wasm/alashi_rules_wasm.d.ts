@@ -47,6 +47,27 @@ export function has_90s_rules(epoch: number): boolean;
 export function law_wire_name(card: number): string;
 
 /**
+ * Меню легальных ходов фракии в текущем состоянии: JSON-строка
+ * `{"text":"…","moves":[{"action","service","needs_target","units_key",
+ * "units_max","amount_key","amount_min","amount_max","choice_key",
+ * "choices"}]}`. Источник тот же, что у арены (`/state` → factions[i]
+ * .legal/.legal_text) и ботов: `alashi_rules::legal_actions`. Браузерный
+ * агент выбирает пункт меню и проверяет границы до отправки хода —
+ * легальность по построению, а не после отказа.
+ *
+ * Контракт входа (числовой контракт фронта сохранён):
+ * - `phase` — wire-имя фазы: lobby|market|action|law|finished|aborted;
+ *   неизвестное имя = fail-closed (пустое меню);
+ * - деньги (`cash`, `hard`, `license_yield`) — десятичные строки в
+ *   минорных единицах (1000000 = 1 alashi), пустая строка = 0;
+ * - `acted`/`voted` — фракция уже действовала/голосовала в этой фазе
+ *   раунда: арена отдаёт их полями acted/voted, ончейн-клиент
+ *   сравнивает stamp: (round << 3) | phase_ordinal;
+ * - `barter_offers` — число открытых оферов (лимит проверяет ядро).
+ */
+export function legal_actions_json(phase: string, round: number, epoch: number, entropy_mode: number, law_card: number, sold_this_round: number, price_shift: number, boom: number, veto_pending: boolean, president_is_me: boolean, customs_decided: boolean, license_yield: string, barter_offers: number, alive: boolean, cash: string, goods: number, influence: number, acted: boolean, voted: boolean, vote_sold: boolean, vote_offer_pending: boolean, roof_armed: boolean, hard: string, insider: boolean): string;
+
+/**
  * Версия правил, зашитая в этот артефакт. Клиент может показать её
  * или отказаться интерпретировать события чужой версии.
  */
@@ -70,10 +91,13 @@ export interface InitOutput {
     readonly epoch_donkey_risk: () => number;
     readonly has_90s_rules: (a: number) => number;
     readonly law_wire_name: (a: number) => [number, number];
+    readonly legal_actions_json: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number, x: number, y: number, z: number, a1: number, b1: number) => [number, number];
     readonly rules_version: () => number;
     readonly total_rounds: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
+    readonly __wbindgen_malloc: (a: number, b: number) => number;
+    readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_start: () => void;
 }
 

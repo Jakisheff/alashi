@@ -100,6 +100,100 @@ export function law_wire_name(card) {
 }
 
 /**
+ * Меню легальных ходов фракии в текущем состоянии: JSON-строка
+ * `{"text":"…","moves":[{"action","service","needs_target","units_key",
+ * "units_max","amount_key","amount_min","amount_max","choice_key",
+ * "choices"}]}`. Источник тот же, что у арены (`/state` → factions[i]
+ * .legal/.legal_text) и ботов: `alashi_rules::legal_actions`. Браузерный
+ * агент выбирает пункт меню и проверяет границы до отправки хода —
+ * легальность по построению, а не после отказа.
+ *
+ * Контракт входа (числовой контракт фронта сохранён):
+ * - `phase` — wire-имя фазы: lobby|market|action|law|finished|aborted;
+ *   неизвестное имя = fail-closed (пустое меню);
+ * - деньги (`cash`, `hard`, `license_yield`) — десятичные строки в
+ *   минорных единицах (1000000 = 1 alashi), пустая строка = 0;
+ * - `acted`/`voted` — фракция уже действовала/голосовала в этой фазе
+ *   раунда: арена отдаёт их полями acted/voted, ончейн-клиент
+ *   сравнивает stamp: (round << 3) | phase_ordinal;
+ * - `barter_offers` — число открытых оферов (лимит проверяет ядро).
+ * @param {string} phase
+ * @param {number} round
+ * @param {number} epoch
+ * @param {number} entropy_mode
+ * @param {number} law_card
+ * @param {number} sold_this_round
+ * @param {number} price_shift
+ * @param {number} boom
+ * @param {boolean} veto_pending
+ * @param {boolean} president_is_me
+ * @param {boolean} customs_decided
+ * @param {string} license_yield
+ * @param {number} barter_offers
+ * @param {boolean} alive
+ * @param {string} cash
+ * @param {number} goods
+ * @param {number} influence
+ * @param {boolean} acted
+ * @param {boolean} voted
+ * @param {boolean} vote_sold
+ * @param {boolean} vote_offer_pending
+ * @param {boolean} roof_armed
+ * @param {string} hard
+ * @param {boolean} insider
+ * @returns {string}
+ */
+export function legal_actions_json(phase, round, epoch, entropy_mode, law_card, sold_this_round, price_shift, boom, veto_pending, president_is_me, customs_decided, license_yield, barter_offers, alive, cash, goods, influence, acted, voted, vote_sold, vote_offer_pending, roof_armed, hard, insider) {
+    let deferred25_0;
+    let deferred25_1;
+    try {
+        const val5 = +round;
+        const val6 = +epoch;
+        const val7 = +entropy_mode;
+        const val8 = +law_card;
+        const val9 = +sold_this_round;
+        const val10 = +price_shift;
+        const val11 = +boom;
+        const val12 = +veto_pending;
+        const val13 = +president_is_me;
+        const val14 = +customs_decided;
+        const val15 = +barter_offers;
+        const val16 = +alive;
+        const val17 = +goods;
+        const val18 = +influence;
+        const val19 = +acted;
+        const val20 = +voted;
+        const val21 = +vote_sold;
+        const val22 = +vote_offer_pending;
+        const val23 = +roof_armed;
+        const val24 = +insider;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passStringToWasm0(phase, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(license_yield, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(cash, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passStringToWasm0(hard, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_free(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.legal_actions_json(ptr0, len0, val5, val6, val7, val8, val9, val10, val11, val12, val13, val14, ptr1, len1, val15, val16, ptr2, len2, val17, val18, val19, val20, val21, val22, val23, ptr3, len3, val24);
+        deferred25_0 = ret[0];
+        deferred25_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred25_0, deferred25_1, 1);
+    }
+}
+
+/**
  * Версия правил, зашитая в этот артефакт. Клиент может показать её
  * или отказаться интерпретировать события чужой версии.
  * @returns {number}
@@ -148,6 +242,43 @@ function getUint8ArrayMemory0() {
     return cachedUint8ArrayMemory0;
 }
 
+function passStringToWasm0(arg, malloc, realloc) {
+    if (realloc === undefined) {
+        const buf = cachedTextEncoder.encode(arg);
+        const ptr = malloc(buf.length, 1) >>> 0;
+        getUint8ArrayMemory0().subarray(ptr, ptr + buf.length).set(buf);
+        WASM_VECTOR_LEN = buf.length;
+        return ptr;
+    }
+
+    let len = arg.length;
+    let ptr = malloc(len, 1) >>> 0;
+
+    const mem = getUint8ArrayMemory0();
+
+    let offset = 0;
+
+    for (; offset < len; offset++) {
+        const code = arg.charCodeAt(offset);
+        if (code > 0x7F) break;
+        mem[ptr + offset] = code;
+    }
+    if (offset !== len) {
+        if (offset !== 0) {
+            arg = arg.slice(offset);
+        }
+        ptr = realloc(ptr, len, len = offset + arg.length * 3, 1) >>> 0;
+        const view = getUint8ArrayMemory0().subarray(ptr + offset, ptr + len);
+        const ret = cachedTextEncoder.encodeInto(arg, view);
+
+        offset += ret.written;
+        ptr = realloc(ptr, len, offset, 1) >>> 0;
+    }
+
+    WASM_VECTOR_LEN = offset;
+    return ptr;
+}
+
 let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true });
 cachedTextDecoder.decode();
 const MAX_SAFARI_DECODE_BYTES = 2146435072;
@@ -161,6 +292,21 @@ function decodeText(bytes) {
     }
     return cachedTextDecoder.decode(bytes);
 }
+
+const cachedTextEncoder = new TextEncoder();
+
+if (!('encodeInto' in cachedTextEncoder)) {
+    cachedTextEncoder.encodeInto = function (arg, view) {
+        const buf = cachedTextEncoder.encode(arg);
+        view.set(buf);
+        return {
+            read: arg.length,
+            written: buf.length
+        };
+    };
+}
+
+let WASM_VECTOR_LEN = 0;
 
 let wasmModule, wasmInstance, wasm;
 function __wbg_finalize_init(instance, module) {

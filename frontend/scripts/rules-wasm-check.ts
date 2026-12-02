@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { initRulesNode } from './nodeRulesInit.ts'
 import {
   donkeyTerms, donkeyLimits, lawWireName, rulesVersion, totalRounds, lawDisplayForWire,
+  legalActionsMenu,
 } from '../src/rules/canon.ts'
 
 const constantsRs = readFileSync(new URL('../../rules/src/constants.rs', import.meta.url), 'utf8')
@@ -80,10 +81,46 @@ assert.equal(limits.maxGoodsBeforeAttempt, 65535 - REWARD)
 assert.equal(limits.lastPlayableRound, ROUNDS - 1)
 assert.equal(totalRounds(), ROUNDS)
 
+// --- Меню легальных ходов: инварианты против свежего rules ---
+// (функция отсутствует в старом артефакте → вызов упадёт = staleness)
+const baseMenu = {
+  phase: 'market', round: 1, epoch: 0, entropyMode: 0, lawCard: 255,
+  soldThisRound: 0, priceShift: 0, boom: 0, vetoPending: false,
+  presidentIsMe: false, customsDecided: false, licenseYieldUnits: '0',
+  barterOffers: 0, alive: true, cashUnits: '0', goods: 0, influence: 0,
+  acted: false, voted: false, voteSold: false, voteOfferPending: false,
+  roofArmed: false, hardUnits: '0', insider: false,
+}
+// нечего продать, не на что купить: только pass (fail-closed меню)
+const empty = legalActionsMenu({ ...baseMenu })
+assert.equal(empty.moves.length, 1, `empty market menu: ${empty.text}`)
+assert.equal(empty.moves[0].action, 'pass')
+assert.ok(empty.moves[0].service)
+// sell ограничен товаром, buy — кэшем (границы из ядра, не хардкод)
+const trading = legalActionsMenu({ ...baseMenu, goods: 3, cashUnits: '22000000' })
+const sell = trading.moves.find((m) => m.action === 'sell')
+assert.ok(sell, `sell missing: ${trading.text}`)
+assert.equal(sell.units_key, 'units')
+assert.equal(sell.units_max, 3)
+const buy = trading.moves.find((m) => m.action === 'buy')
+assert.ok(buy, `buy missing: ${trading.text}`)
+assert.ok(buy.units_max >= 1, `buy ceiling by cash: ${trading.text}`)
+// закон после голоса: vote исчезает, pass остаётся
+const voted = legalActionsMenu({ ...baseMenu, phase: 'law', lawCard: 3, voted: true })
+assert.ok(!voted.moves.some((m) => m.action === 'vote'), `vote after voted: ${voted.text}`)
+assert.ok(voted.moves.some((m) => m.action === 'pass'))
+// уже действовал в market: sell/buy исчезают (AlreadyActed-класс)
+const acted = legalActionsMenu({ ...baseMenu, goods: 3, cashUnits: '22000000', acted: true })
+assert.ok(!acted.moves.some((m) => m.action === 'sell'), `sell after acted: ${acted.text}`)
+assert.ok(!acted.moves.some((m) => m.action === 'buy'))
+// неизвестная фаза: fail-closed, пустое меню
+const unknown = legalActionsMenu({ ...baseMenu, phase: 'bazaar' })
+assert.equal(unknown.moves.length, 0)
+
 // --- Display-мапа фронта обязана покрывать все wire-имена канона ---
 for (const wire of expectedWire.values()) {
   const display = lawDisplayForWire(wire)
   assert.notEqual(display, wire.replaceAll('_', ' '), `frontend LAW_DISPLAY is missing wire name "${wire}"`)
 }
 
-console.log(`rules-wasm-check: ${expectedWire.size} law cards, fee ${terms.feeUnits}, success ${terms.successPercent}%, rounds ${totalRounds()} — WASM matches rules/src/constants.rs`)
+console.log(`rules-wasm-check: ${expectedWire.size} law cards, fee ${terms.feeUnits}, success ${terms.successPercent}%, rounds ${totalRounds()}, legal menu ok — WASM matches rules/src`)
