@@ -244,3 +244,72 @@ Honest limits of this run:
 - Single run, reduced scale, one base model. Follow-up (owner decision):
   full-scale run with checkpointing and a sigma=0 evaluation of the
   trained center, plus a prompt-tuned baseline arm.
+
+## Related work: leaderboard hygiene (added 2026-12-04)
+
+Three external facts for the "how to read a leaderboard" section. All
+public; each checked against the primary source on 2026-12-04. Status:
+observed.
+
+**1. Harness choice and budget discipline move the score (ARC-AGI-3).**
+
+- The verified ARC-AGI-3 leaderboard reports two harnesses. Under the
+  "Standard" harness reasoning is discarded after every action and history
+  is trimmed at 175,000 characters (roughly 10-14 frames of memory); the
+  "Provider Adapter" harness preserves reasoning and uses compaction. It
+  was added to the verified leaderboard on 2026-09-03.
+- Same model, same effort level: GPT-6 Astra (max) rose from 62.7% to
+  98.6% and used 51.7% fewer actions per level than the human baseline.
+  For GPT-5.6 Sol (max) the developers report roughly 3x the score with
+  6x fewer output tokens.
+- Epoch AI's review (data as of 2026-10-30) rates the benchmark "Flawed":
+  the leaderboard states a $10,000 cap per run, and 19 entries cost more,
+  up to $49,800.
+- Dataset: 25 public, 55 semi-private and 55 fully private environments
+  (135 in total); the action budget is five times the human-baseline median
+  action count per level.
+Sources: Epoch AI, "ARC-AGI-3 Benchmark review"
+(epoch.ai/benchmarks/arc-agi-3/review); ARC Prize Foundation, "ARC-AGI-3:
+A New Challenge for Frontier Agentic Intelligence", arXiv:2603.24621
+(Table 1).
+
+**2. A public half that contains practice games saturates in days
+(Kaggle Generalist Gaming Agent).**
+
+- Format: 32 competition games. The public leaderboard is the unweighted
+  mean over 16 of them, including the four practice games; the private
+  leaderboard is the mean over the other 16. A human player scores 0.701
+  on the benchmark scale.
+- Observed 2026-12-04, eleven days after the start (2026-11-23): public
+  top score 0.588 (held since 2026-12-01), rank 10 at 0.422, 1,576 teams;
+  eleven teams share 0.374 at ranks 50-60.
+- Run-to-run variation: the games themselves are repeatable, and the same
+  notebook resubmitted typically moves by 0.001 to 0.01.
+Sources: generalistgaming.org/faq; the competition Data page
+(kaggle.com/competitions/generalist-gaming-agent/data); leaderboard
+snapshot of 2026-12-04 (GARC board API, garc.logarb.com/api/v1/board,
+built_for 2026-12-04T13:00:07Z). The numbers are a dated snapshot and
+will keep moving.
+
+**3. Explicit rules do not guarantee rule-following.**
+
+- RuleArena (Zhou et al., ACL 2025): 816 test problems over three real
+  rulebooks (airline baggage fees, NBA transactions, tax). Zero-shot
+  accuracy on the airline domain, by difficulty level: Claude-3.5 0.04,
+  0.00, 0.01; GPT-4o 0.02, 0.00, 0.00 (Table 3).
+- Xu et al. (Findings of ACL 2026): in Baba Is You with mutated world
+  rules, natural-language prompting shows inverse scaling; Llama-3-70B
+  has a stronger semantic-inertia effect than its 8B counterpart (mean
+  adaptation score delta P = -0.18). Code-grounded reasoning reverses the
+  effect.
+Sources: aclanthology.org/2025.acl-long.27 (arXiv:2412.08972);
+aclanthology.org/2026.findings-acl.819.
+
+Preprint use: (1) a score is not comparable across harnesses, so every
+number carries the harness or protocol version and the cost of the run;
+(2) a public half that includes practice games is a pass^k test an author
+can fail by overfitting, so report public and private results separately
+and date any leaderboard reading; (3) rule recall is not behaviour, which
+motivates scoring behaviour when the rule set changes between rounds.
+Not cited: the "Formalize-Once" accuracy figures, because the primary
+text was not accessible for checking.
