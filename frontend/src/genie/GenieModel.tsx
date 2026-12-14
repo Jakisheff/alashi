@@ -110,7 +110,7 @@ export function GenieModel({ frozen = null, interactive = false }: { frozen?: { 
     taps.current = []
     if (useScene.getState().clip === 'fuckOff') return
     useScene.getState().play('fuckOff')
-    useScene.getState().say('Иди пососи')
+    useScene.getState().say("Don't rub the lamp. Clear the context.")
   }
 
   return (
