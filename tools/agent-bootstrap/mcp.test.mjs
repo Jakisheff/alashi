@@ -7,9 +7,16 @@ import { fileURLToPath } from 'node:url';
 test('MCP stdio: initialize, tools/list, offline tool error, unknown method', async () => {
   const server = spawn(process.execPath, [fileURLToPath(new URL('./mcp.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'inherit'] });
   const replies = new Map();
+  // A server that died at import (missing dependencies in a fresh clone) or stays silent must fail the test, never hang it.
+  const exited = new Promise((_, reject) => server.once('exit', (code, signal) => reject(new Error(`mcp.mjs exited before replying (${signal ?? code})`))));
+  server.stdin.on('error', () => {});
   createInterface({ input: server.stdout }).on('line', l => { const m = JSON.parse(l); replies.get(m.id)?.(m); });
-  const call = (id, method, params) => new Promise(ok => { replies.set(id, ok);
-    server.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); });
+  const call = (id, method, params) => new Promise((ok, reject) => {
+    const timer = setTimeout(() => { server.kill(); reject(new Error(`no ${method} reply within 10 s`)); }, 10_000);
+    replies.set(id, m => { clearTimeout(timer); ok(m); });
+    exited.catch(error => { clearTimeout(timer); reject(error); });
+    server.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  });
   try {
     const init = await call(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
     assert.equal(init.result.serverInfo.name, 'alashi');
