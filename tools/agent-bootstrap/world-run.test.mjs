@@ -60,7 +60,7 @@ function fakeWorker({badActor=false,changedReplay=false,failAfterApply=false}={}
 function fixture(t,options={}) {
   const root=mkdtempSync(join(tmpdir(),'alashi-world-test-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
   const dir=join(root,'world'),binary=options.worker??process.execPath;
-  initWorld(dir,{worker:binary,source:'test_provider',agents:options.agents??3,epoch:options.epoch,payoutPolicy:options.payoutPolicy,comparison:options.comparison,parallelism:options.parallelism??2,maxCalls:options.maxCalls??2000,maxTokens:options.maxTokens??2_000_000,maxConsecutiveFailures:options.maxConsecutiveFailures??5});
+  initWorld(dir,{worker:binary,source:'test_provider',agents:options.agents??3,epoch:options.epoch,payoutPolicy:options.payoutPolicy,comparison:options.comparison,variant:options.variant,parallelism:options.parallelism??2,maxCalls:options.maxCalls??2000,maxTokens:options.maxTokens??2_000_000,maxConsecutiveFailures:options.maxConsecutiveFailures??5});
   const frozen=read(join(dir,'frozen.json')),calls=[];
   const provider={profile:frozen.config.profile,complete:async messages=>{calls.push(messages);return response(messages);}};
   return {root,dir,frozen,calls,provider,start:extra=>runWorld({dir,allowProvider:true,provider,workerFactory:()=>fakeWorker(),...extra})};
@@ -484,4 +484,47 @@ test('comparison decisions are reused on resume and an opposite-arm request hash
   assert.notEqual(call.request_sha256,candidateCall.request_sha256);
   call.request_sha256=candidateCall.request_sha256;save(path,call);
   await assert.rejects(f.start(),/world_call_scope_mismatch/);assert.equal(f.calls.length,1);
+});
+
+test('driver variants are explicit: blind zeroes only the opponents cash, the strict prompt changes only the system message',async()=>{
+  const snapshot=await fakeWorker().request({op:'init',game_id:1,agents:8});
+  const agent=snapshot.agents[2];
+  const base=messagesForAgent(snapshot,agent,[],8);
+  const blind=messagesForAgent(snapshot,agent,[],8,undefined,{blind:true});
+  const expected=JSON.parse(base[1].content);
+  assert.ok(expected.selected_opponents.length>=2&&expected.selected_opponents.some(row=>row[1]>0),'fixture opponents must own visible cash');
+  expected.selected_opponents.forEach(row=>{row[1]=0;});
+  assert.equal(blind[0].content,base[0].content);
+  assert.deepEqual(JSON.parse(blind[1].content),expected);
+  const strict=messagesForAgent(snapshot,agent,[],8,undefined,{prompt:'v2'});
+  assert.equal(strict[1].content,base[1].content);
+  assert.match(strict[0].content,/ANSWER FORMAT, STRICT/);
+  assert.doesNotMatch(base[0].content,/ANSWER FORMAT, STRICT/);
+  assert.deepEqual(messagesForAgent(snapshot,agent,[],8,undefined,{blind:true,prompt:'v2'}),[{...strict[0]},blind[1]]);
+});
+
+test('variant is frozen with the world, reaches the model calls and the summary; unknown variants fail before a run is created',async t=>{
+  const f=fixture(t,{variant:{prompt:'v2'}});
+  assert.deepEqual(f.frozen.config.variant,{prompt:'v2'});
+  const result=await f.start();
+  assert.deepEqual(result.variant,{prompt:'v2'});
+  assert.match(f.calls[0][0].content,/ANSWER FORMAT, STRICT/);
+  const plain=fixture(t);
+  assert.equal(Object.hasOwn(plain.frozen.config,'variant'),false);
+  assert.equal(Object.hasOwn(await plain.start(),'variant'),false);
+  const frozenPath=join(f.dir,'frozen.json'),changed=read(frozenPath);changed.config.variant={blind:true};save(frozenPath,changed);
+  await assert.rejects(f.start(),/world_frozen_config_changed/);
+  for (const invalid of [null,{},'blind',{blind:false},{prompt:'v1'},{blind:true,prompt:'v3'},{blind:true,extra:1}]) {
+    const config=structuredClone(plain.frozen.config);config.variant=invalid;
+    assert.throws(()=>validateConfig(config),/invalid_world_variant/);
+  }
+  const script=fileURLToPath(new URL('./world-run.mjs',import.meta.url)),common=['init','--worker',process.execPath];
+  for (const [flag,expected] of [['blind',{blind:true}],['v2',{prompt:'v2'}],['blind+v2',{blind:true,prompt:'v2'}]]) {
+    const dir=join(f.root,`variant-cli-${flag}`);
+    execFileSync(process.execPath,[script,...common,'--dir',dir,'--variant',flag],{stdio:'pipe'});
+    assert.deepEqual(read(join(dir,'frozen.json')).config.variant,expected);
+  }
+  const bad=join(f.root,'variant-cli-bad');
+  assert.throws(()=>execFileSync(process.execPath,[script,...common,'--dir',bad,'--variant','other'],{stdio:'pipe'}),/invalid_world_variant/);
+  assert.equal(existsSync(bad),false);
 });

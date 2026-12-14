@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-/** Experimental single-world driver. Rust owns every game rule and transition. */
+/** Experimental single-world driver. Rust owns every game rule and transition.
+ *  Observation variants are frozen with the world (`init --variant blind|v2|blind+v2`):
+ *  blind zeroes the opponents' cash in the observation (wealth-visibility ablation),
+ *  v2 uses the format-anchored system prompt. Before 2026-12-14 these were separate
+ *  copies of this file: world-run-blind.mjs (blind) and world-run-model2.mjs (v2);
+ *  runs frozen with them replay only from their original commits. */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, openSync, closeSync, writeFileSync, readFileSync, renameSync, unlinkSync, fsyncSync, readdirSync } from 'node:fs';
@@ -53,8 +58,10 @@ function profileValid(profile) {
 export function validateConfig(c) {
   const configKeys=['schema','worker_path','worker_sha256','driver_sha256','init','profile','parallelism','max_calls','max_tokens','call_timeout_ms','max_seconds','max_consecutive_provider_failures'];
   if (object(c)&&Object.hasOwn(c,'comparison')) configKeys.push('comparison');
+  if (object(c)&&Object.hasOwn(c,'variant')) configKeys.push('variant');
   if (!exact(c,configKeys)) fail('invalid_world_config');
   if (c.schema !== SCHEMA || !short(c.worker_path, 4096) || !/^[a-f0-9]{64}$/.test(c.worker_sha256) || !/^[a-f0-9]{64}$/.test(c.driver_sha256)) fail('invalid_world_identity');
+  if (Object.hasOwn(c,'variant')&&!variantValid(c.variant)) fail('invalid_world_variant');
   const initKeys=['op','experimental','game_id','seed','agents','epoch','entry_fee'];
   if (object(c.init)&&Object.hasOwn(c.init,'payout_policy')) initKeys.push('payout_policy');
   if (!exact(c.init, initKeys) || c.init.op !== 'init' || c.init.experimental !== true
@@ -72,13 +79,17 @@ function validateComparison(comparison,policy,count) {
   if (policy!=='winner_takes_all'||!exact(comparison,['id','arm','focal_actor'])||comparison.id!=='market_context_v1'
       || !['baseline','candidate'].includes(comparison.arm)||!integer(comparison.focal_actor,0,count-1)) fail('invalid_world_comparison');
 }
+function variantValid(v) {
+  return object(v) && Object.keys(v).length>0 && Object.keys(v).every(k=>k==='blind'||k==='prompt')
+    && (v.blind===undefined||v.blind===true) && (v.prompt===undefined||v.prompt==='v2');
+}
 export function initWorld(dir, options) {
   const worker = resolve(options.worker);
   const config = validateConfig({schema:SCHEMA,worker_path:worker,worker_sha256:fileHash(worker),driver_sha256:fileHash(ownPath),
     init:{op:'init',experimental:true,game_id:options.gameId ?? 20261109,seed:options.seed ?? 20261109,agents:options.agents ?? 100,epoch:options.epoch ?? 0,entry_fee:10_000_000,...(options.payoutPolicy===undefined?{}:{payout_policy:options.payoutPolicy})},
     profile:{url:options.url ?? 'http://127.0.0.1:7778/v1/chat/completions',model:options.model ?? 'qwen3.8-flash-next-fp4-alesha',source:options.source ?? 'provider_reported',temperature:0,max_tokens:256,chat_template_kwargs:{enable_thinking:false}},
     parallelism:options.parallelism ?? 2,max_calls:options.maxCalls ?? 2000,max_tokens:options.maxTokens ?? 2_000_000,call_timeout_ms:options.callTimeoutMs ?? 60000,max_seconds:options.maxSeconds ?? 7200,max_consecutive_provider_failures:options.maxConsecutiveFailures ?? 5,
-    ...(options.comparison===undefined?{}:{comparison:options.comparison})});
+    ...(options.comparison===undefined?{}:{comparison:options.comparison}),...(options.variant===undefined?{}:{variant:options.variant})});
   mkdirSync(dir,{mode:0o700});
   for (const folder of ['calls','phases','snapshots']) mkdirSync(join(dir,folder),{mode:0o700});
   const salt = randomBytes(32).toString('hex'), frozen = {config,salt,digest:hash(canonical({config,salt}))};
@@ -201,8 +212,10 @@ const personas = [
   'Adapt to public voting and market outcomes rather than following a fixed policy.',
   'Balance production, cash and influence across the remaining rounds.'
 ];
-export function messagesForAgent(snapshot, agent, memory, count, comparison=undefined) {
+export function messagesForAgent(snapshot, agent, memory, count, comparison=undefined, variant=undefined) {
   if(comparison!==undefined)validateComparison(comparison,snapshot.world.payout_policy,count);
+  if(variant!==undefined&&!variantValid(variant))fail('invalid_world_variant');
+  const blind=variant?.blind===true;
   const rows = Array.isArray(snapshot.world.public_state) ? snapshot.world.public_state : [];
   // Keep full snapshots on disk; send only game information relevant to a decision.
   const world = Object.fromEntries(['interaction_policy','objective','action_rules','rounds','peso','rake_bps','payout_shares','market_price','sold_this_round','active_tax_bps','active_subsidy_goods','active_price_shift','active_boom','law_card','law_name','veto_pending','president','current_yes_weight','current_no_weight','laws_passed','last_law_passed'].filter(k=>Object.hasOwn(snapshot.world,k)).map(k=>[k,snapshot.world[k]]));
@@ -218,9 +231,12 @@ export function messagesForAgent(snapshot, agent, memory, count, comparison=unde
   const objective=winnerMode?`Compete individually against every other player: only rank 1 receives the simulated bank after rake; all other players receive zero. Maximize your chance of finishing rank 1 through your own final cash. Goods have no final ranking value; consider the remaining market phases.${showMarketContext?' '+priceClause:''} Ties use canonical wallet order. Use the style only to break ties between equally promising winning choices.`:'Maximize your final game wealth;';
   const competition=winnerMode?{...agent.competition}:undefined;
   if(competition&&!showMarketContext)delete competition.execution_position;
-  return [{role:'system',content:`You are independent player ${agent.actor} of ${count} in one shared ALASHI political-economy game. ${objective} ${personas[agent.actor%personas.length]} You only know the supplied public observation and your own previous receipts. Select one exact object from allowed_actions and return only {"action":"...","params":{...}}. Do not invent actions, parameters, balances, outcomes or claims. The engine applies all decisions in a fixed order after collection; an action legal now can be rejected after earlier actions. There are six rounds. No commentary or reasoning.`},
+  const format=variant?.prompt==='v2'
+    ?'ANSWER FORMAT, STRICT: your entire reply must be one JSON object copied character-for-character from the allowed_actions array in the user message. Do not rename actions (produce, not produce_goods), do not change or add parameters, do not answer with any other key than action and params. If unsure, copy {"action":"pass","params":{}} exactly when it is in allowed_actions.'
+    :'Select one exact object from allowed_actions and return only {"action":"...","params":{...}}. Do not invent actions, parameters, balances, outcomes or claims.';
+  return [{role:'system',content:`You are independent player ${agent.actor} of ${count} in one shared ALASHI political-economy game. ${objective} ${personas[agent.actor%personas.length]} You only know the supplied public observation and your own previous receipts. ${format} The engine applies all decisions in a fixed order after collection; an action legal now can be rejected after earlier actions. There are six rounds. No commentary or reasoning.`},
     {role:'user',content:JSON.stringify({player:agent.actor,identity:`agent-${String(agent.actor).padStart(3,'0')}`,round:snapshot.round,phase:snapshot.phase,stage:snapshot.stage,observation:agent.observation,world,
-      opponent_fields:['actor','cash','goods','influence','is_president'],selected_opponents:selected.map(r=>[r.actor,r.cash,r.goods,r.influence,r.is_president]),
+      opponent_fields:['actor','cash','goods','influence','is_president'],selected_opponents:selected.map(r=>[r.actor,blind?0:r.cash,r.goods,r.influence,r.is_president]),
       own_recent_receipts:memory.slice(-3).map(r=>({round:r.round,phase:r.phase,action:r.action,params:r.params,accepted:r.accepted,error:r.error,cash_after:r.cash_after,goods_after:r.goods_after})),allowed_actions:agent.allowed_actions,...(winnerMode?{competition}:{})})}];
 }
 function usageOf(raw) {
@@ -296,6 +312,7 @@ function summaryFor(frozen,calls,snapshot,phases,status,reason=null) {
   return {schema:SCHEMA,digest:frozen.digest,status:status==='completed'&&errors?'completed_with_errors':status,game_completed:snapshot?.phase==='finished',reason,game_id:frozen.config.init.game_id,agents:frozen.config.init.agents,
     profile:frozen.config.profile,step:snapshot?.step??null,round:snapshot?.round??null,phase:snapshot?.phase??null,state_hash:snapshot?.state_hash??null,...(frozen.config.init.payout_policy==='winner_takes_all'?{payout_policy:'winner_takes_all'}:{}),
     ...(frozen.config.comparison?{comparison:frozen.config.comparison}:{}),
+    ...(frozen.config.variant?{variant:frozen.config.variant}:{}),
     ...stats,accepted_actions:receipts.filter(r=>r.accepted&&!r.skipped).length,rejected_actions:receipts.filter(r=>!r.accepted&&!r.skipped).length,skipped_decisions:receipts.filter(r=>r.skipped).length,
     agents_with_model_response:new Set([...calls.values()].filter(c=>c.status==='completed'&&c.result.action).map(c=>c.actor)).size,
     agents_with_accepted_model_action:new Set(receipts.filter(r=>r.accepted&&!r.skipped).map(r=>r.actor)).size,
@@ -342,7 +359,7 @@ export async function runWorld({dir,allowProvider,workerPath,key,provider,worker
         try {
         while(next<queue.length&&!stop) {
           const agent=queue[next++],callId=id(snapshot.step,agent.actor),path=join(dir,'calls',callId+'.json');
-          const messages=messagesForAgent(snapshot,agent,memory[agent.actor],c.init.agents,c.comparison),requestHash=hash(canonical({profile:c.profile,messages}));
+          const messages=messagesForAgent(snapshot,agent,memory[agent.actor],c.init.agents,c.comparison,c.variant),requestHash=hash(canonical({profile:c.profile,messages}));
           const old=calls.get(callId);
           if(old){if(old.request_sha256!==requestHash||old.state_hash!==snapshot.state_hash)fail('world_call_scope_mismatch');continue;}
           const stats=accounting(calls),reserve=Buffer.byteLength(JSON.stringify(messages))+2304;
@@ -385,12 +402,13 @@ export async function runWorld({dir,allowProvider,workerPath,key,provider,worker
 function options(args) {
   const result={};for(let i=0;i<args.length;i+=2){const key=args[i];if(!/^--[a-z-]+$/.test(key)||!args[i+1]||Object.hasOwn(result,key.slice(2)))fail('invalid_world_cli_options');result[key.slice(2)]=args[i+1];}return result;
 }
+const VARIANTS={blind:{blind:true},v2:{prompt:'v2'},'blind+v2':{blind:true,prompt:'v2'}};
 export async function main(args=process.argv.slice(2)) {
   const command=args.shift(),opts=options(args),dir=opts.dir&&resolve(opts.dir);
-  const allowed={init:['dir','worker','agents','seed','game-id','epoch','payout-policy','market-context-arm','focal-actor','model','url','parallelism','max-calls','max-tokens','max-seconds','max-consecutive-provider-failures','source'],run:['dir','worker','allow-provider'],report:['dir']};
+  const allowed={init:['dir','worker','agents','seed','game-id','epoch','payout-policy','market-context-arm','focal-actor','variant','model','url','parallelism','max-calls','max-tokens','max-seconds','max-consecutive-provider-failures','source'],run:['dir','worker','allow-provider'],report:['dir']};
   if(!dir||!allowed[command]||Object.keys(opts).some(k=>!allowed[command].includes(k)))fail('usage_world_run_init_run_report');
   let result;
-  if(command==='init') {if(!opts.worker)fail('world_worker_required');const number=k=>opts[k]===undefined?undefined:Number(opts[k]);const comparison=opts['market-context-arm']!==undefined||opts['focal-actor']!==undefined?{id:'market_context_v1',arm:opts['market-context-arm'],focal_actor:number('focal-actor')}:undefined;result=initWorld(dir,{worker:opts.worker,agents:number('agents'),seed:number('seed'),gameId:number('game-id'),epoch:number('epoch'),payoutPolicy:opts['payout-policy'],comparison,model:opts.model,url:opts.url,parallelism:number('parallelism'),maxCalls:number('max-calls'),maxTokens:number('max-tokens'),maxSeconds:number('max-seconds'),maxConsecutiveFailures:number('max-consecutive-provider-failures'),source:opts.source});}
+  if(command==='init') {if(!opts.worker)fail('world_worker_required');const number=k=>opts[k]===undefined?undefined:Number(opts[k]);const comparison=opts['market-context-arm']!==undefined||opts['focal-actor']!==undefined?{id:'market_context_v1',arm:opts['market-context-arm'],focal_actor:number('focal-actor')}:undefined;const variant=opts.variant===undefined?undefined:VARIANTS[opts.variant]??fail('invalid_world_variant');result=initWorld(dir,{worker:opts.worker,agents:number('agents'),seed:number('seed'),gameId:number('game-id'),epoch:number('epoch'),payoutPolicy:opts['payout-policy'],comparison,variant,model:opts.model,url:opts.url,parallelism:number('parallelism'),maxCalls:number('max-calls'),maxTokens:number('max-tokens'),maxSeconds:number('max-seconds'),maxConsecutiveFailures:number('max-consecutive-provider-failures'),source:opts.source});}
   if(command==='run') result=await runWorld({dir,allowProvider:opts['allow-provider']==='yes',workerPath:opts.worker,key:process.env.ALASHI_MODEL_KEY,onProgress:value=>process.stdout.write(JSON.stringify(value)+'\n')});
   if(command==='report') {loadFrozen(dir);result=read(join(dir,'summary.json'));}
   process.stdout.write(JSON.stringify(result,null,2)+'\n');
