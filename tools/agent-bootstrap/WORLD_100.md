@@ -92,6 +92,13 @@ and driver for replay. A modified binary, profile or configuration cannot
 silently resume an existing experiment. A new configuration needs a new run
 directory and must be reported as a separate experiment.
 
+`init --variant blind` zeroes the opponents' cash in the observation (the
+wealth-visibility ablation); `--variant v2` uses the format-anchored system
+prompt; `--variant blind+v2` applies both. The variant is frozen with the
+configuration and copied into `summary.json`. Before 14 December 2026 these were
+separate driver files (`world-run-blind.mjs`, `world-run-model2.mjs`); runs
+frozen with them replay only from their original commits.
+
 The example explicitly reserves a four-million-token ceiling for the expanded
 competitive observations. This is a hard limit, not measured usage or a price
 quote; the unchanged CLI default is two million tokens when omitted.

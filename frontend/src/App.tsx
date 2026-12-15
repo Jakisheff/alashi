@@ -27,9 +27,9 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
 
 const CLIPS: GenieClip[] = ['idle', 'act', 'accepted', 'rejected', 'fuckOff']
 
-// Demo jokes from the character brief; the poke reaction uses Din's requested line.
+// Demo jokes from the character brief; the poke reaction reuses the lamp line.
 const LINES: Partial<Record<GenieClip, string[]>> = {
-  fuckOff: ['Иди пососи'],
+  fuckOff: ["Don't rub the lamp. Clear the context."],
   act: ["Don't rub the lamp. Clear the context.", 'You said "small fix". I heard that.'],
   accepted: ['Wish granted. Estimate: two sprints.'],
   rejected: ["Didn't work. At least now it's reproducible."],
